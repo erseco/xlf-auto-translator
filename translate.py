@@ -52,7 +52,7 @@ def translate_batch(texts, target_lang):
     """Translate a batch of texts using OpenAI's API"""
     try:
         messages = [
-            {"role": "system", "content": f"You are a professional translator. Translate the following texts from English to {target_lang}. These are UI strings from a web application. Maintain any HTML or formatting tags unchanged. Return only the translations, one per line, maintaining the same order."},
+            {"role": "system", "content": "You are a professional translator. Translate the following texts from English to " + target_lang + ". These are UI strings from a web application. Maintain any HTML or formatting tags unchanged. Return only the translations, one per line, maintaining the same order."},
             {"role": "user", "content": "\n".join(texts)}
         ]
         
