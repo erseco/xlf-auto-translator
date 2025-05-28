@@ -96,7 +96,7 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False):
             return
         
         strings_to_translate = stats['total'] if force else stats['untranslated']
-        print(f"\nWill mark {strings_to_translate} strings with '~' prefix")
+        print(f"\nWill translate {strings_to_translate} strings with '~' prefix")
         print(f"Target language: {target_lang}")
         
         # Ask for confirmation
@@ -129,30 +129,25 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False):
                         trans_units.append(trans_unit)
                         source_texts.append(translation_text)
         
-        # Process in batches
+        # Translate in batches
         for i in tqdm(range(0, len(source_texts), BATCH_SIZE)):
             batch_texts = source_texts[i:i + BATCH_SIZE]
             batch_units = trans_units[i:i + BATCH_SIZE]
             
-            # For each untranslated string, just copy the source to target with ~ prefix
-            for unit in batch_units:
-                ns = {'xliff': 'urn:oasis:names:tc:xliff:document:1.2'}
-                source = unit.find('xliff:source', namespaces=ns)
-                target = unit.find('xliff:target', namespaces=ns)
-                
-                if target is None:
-                    target = ET.SubElement(unit, '{urn:oasis:names:tc:xliff:document:1.2}target')
-                
-                # Only update if target is empty or force flag is set
-                if not target.text or target.text.isspace() or force:
-                    # Copy source text to target with ~ prefix
-                    source_text = source.text if source is not None and source.text else ""
-                    
-                    # Preserve % formatting in strings
-                    if '<' in source_text or '>' in source_text:
-                        target.text = f'<![CDATA[~{source_text}]]>'
-                    else:
-                        target.text = f'~{source_text}'
+            translations = translate_batch(batch_texts, target_lang)
+            if translations:
+                for unit, translation in zip(batch_units, translations):
+                    ns = {'xliff': 'urn:oasis:names:tc:xliff:document:1.2'}
+                    target = unit.find('xliff:target', namespaces=ns)
+                    if target is None:
+                        target = ET.SubElement(unit, '{urn:oasis:names:tc:xliff:document:1.2}target')
+                    # Only update if target is empty or force flag is set
+                    if not target.text or target.text.isspace() or force:
+                        # Preserve % formatting in strings
+                        if '<' in translation or '>' in translation:
+                            target.text = f'<![CDATA[{translation}]]>'
+                        else:
+                            target.text = translation
             
             # Small delay to avoid rate limits
             time.sleep(0.5)
