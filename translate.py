@@ -57,7 +57,7 @@ def translate_batch(texts, target_lang):
         ]
         
         response = openai.chat.completions.create(
-            model="gpt-4",
+            model="gpt-4.1-nano",
             messages=messages,
             temperature=0.3
         )
