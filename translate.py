@@ -48,11 +48,17 @@ def analyze_strings(tree):
         'translated': translated
     }
 
-def translate_batch(texts, target_lang):
+def translate_batch(texts, target_lang, custom_prompt=""):
     """Translate a batch of texts using OpenAI's API"""
     try:
+        system_content = "You are a professional translator. Translate the following texts from English to " + target_lang + ". These are UI strings from a web application. Maintain any HTML or formatting tags unchanged. Return only the translations, one per line, maintaining the same order."
+        
+        # Add custom prompt if provided
+        if custom_prompt:
+            system_content += " " + custom_prompt
+            
         messages = [
-            {"role": "system", "content": "You are a professional translator. Translate the following texts from English to " + target_lang + ". These are UI strings from a web application. Maintain any HTML or formatting tags unchanged. Return only the translations, one per line, maintaining the same order."},
+            {"role": "system", "content": system_content},
             {"role": "user", "content": "\n".join(texts)}
         ]
         
@@ -70,7 +76,7 @@ def translate_batch(texts, target_lang):
         print(f"Translation error: {e}")
         return None
 
-def process_xlf_file(input_file, target_lang=None, inline=False, force=False):
+def process_xlf_file(input_file, target_lang=None, inline=False, force=False, custom_prompt=""):
     """Process XLF file and translate untranslated strings"""
     try:
         # Parse XLF file preserving entities
@@ -134,7 +140,7 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False):
             batch_texts = source_texts[i:i + BATCH_SIZE]
             batch_units = trans_units[i:i + BATCH_SIZE]
             
-            translations = translate_batch(batch_texts, target_lang)
+            translations = translate_batch(batch_texts, target_lang, custom_prompt)
             if translations:
                 for unit, translation in zip(batch_units, translations):
                     ns = {'xliff': 'urn:oasis:names:tc:xliff:document:1.2'}
@@ -236,6 +242,7 @@ def main():
     parser.add_argument("--language", "-l", help="Target language (e.g., es, fr, de). If not provided, will try to detect from filename")
     parser.add_argument("--inline", "-i", action="store_true", help="Edit file in-place instead of creating a new file")
     parser.add_argument("--force", "-f", action="store_true", help="Force translation of all strings, even if already translated")
+    parser.add_argument("--prompt", "-p", help="Custom text to add to the translation prompt (e.g., 'Use formal language')")
     args = parser.parse_args()
 
     if not os.path.exists(args.input_file):
@@ -246,7 +253,7 @@ def main():
         print("Error: Input file must be an XLF file")
         sys.exit(1)
 
-    process_xlf_file(args.input_file, args.language, args.inline, args.force)
+    process_xlf_file(args.input_file, args.language, args.inline, args.force, args.prompt)
 
 if __name__ == "__main__":
     try:
