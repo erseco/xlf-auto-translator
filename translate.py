@@ -157,7 +157,8 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
                         target = ET.SubElement(unit, '{urn:oasis:names:tc:xliff:document:1.2}target')
                     
                     # Only update the text content, not the element itself
-                    translation_text = translation[1:] if translation.startswith('~') else translation
+                    # Keep the ~ prefix for machine translations
+                    translation_text = translation
                     
                     # Store the translation in the element's text attribute
                     # We'll handle CDATA and formatting when writing the file
