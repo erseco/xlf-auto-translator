@@ -79,10 +79,15 @@ def translate_batch(texts, target_lang, custom_prompt=""):
 def process_xlf_file(input_file, target_lang=None, inline=False, force=False, custom_prompt=""):
     """Process XLF file and translate untranslated strings"""
     try:
-        # Parse XLF file preserving entities
+        # Parse XLF file preserving entities and original format
         parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
         tree = ET.parse(input_file, parser=parser)
         root = tree.getroot()
+        
+        # Make a backup of the original file
+        backup_file = f"{input_file}.bak"
+        shutil.copy2(input_file, backup_file)
+        print(f"Backup created at: {backup_file}")
         
         # Get target language
         if not target_lang:
@@ -149,9 +154,14 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
                         target = ET.SubElement(unit, '{urn:oasis:names:tc:xliff:document:1.2}target')
                     # Only update if target is empty or force flag is set
                     if not target.text or target.text.isspace() or force:
-                        # Preserve % formatting in strings
-                        if '<' in translation or '>' in translation:
-                            target.text = f'<![CDATA[{translation}]]>'
+                        # Check if the original target had CDATA
+                        original_had_cdata = False
+                        if target.text and target.text.startswith('<![CDATA[') and target.text.endswith(']]>'):
+                            original_had_cdata = True
+                        
+                        # Preserve CDATA if it was there originally or if special chars are present
+                        if original_had_cdata or '<' in translation or '>' in translation or '&' in translation:
+                            target.text = f'<![CDATA[{translation[1:]}]]>'  # Remove the ~ prefix
                         else:
                             target.text = translation
             
@@ -167,8 +177,32 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
         # Register namespace prefix
         ET.register_namespace('', 'urn:oasis:names:tc:xliff:document:1.2')
         
-        # Write the file preserving CDATA sections and HTML entities
+        # Write the file preserving original format exactly
         def write_with_cdata(elem, file, encoding='utf-8'):
+            # First, read the original file to preserve exact formatting
+            with open(input_file, 'r', encoding=encoding) as original:
+                original_content = original.read()
+            
+            # Function to extract the exact original format of an attribute
+            def get_original_attr_format(tag_id, attr_name):
+                # Look for the tag with this ID in the original content
+                if tag_id:
+                    tag_pattern = f'id="{tag_id}"'
+                    if tag_pattern in original_content:
+                        # Find the attribute in this tag
+                        tag_start = original_content.find(tag_pattern)
+                        tag_end = original_content.find('>', tag_start)
+                        tag_content = original_content[tag_start:tag_end]
+                        
+                        # Extract the exact attribute format
+                        attr_start = tag_content.find(f'{attr_name}=')
+                        if attr_start != -1:
+                            # Find the quote character used (single or double)
+                            quote_char = tag_content[attr_start + len(attr_name) + 1]
+                            attr_end = tag_content.find(quote_char, attr_start + len(attr_name) + 2)
+                            return tag_content[attr_start:attr_end+1]
+                return None
+            
             def format_element(el):
                 result = []
                 tag = el.tag.split('}')[-1]  # Remove namespace
@@ -178,35 +212,46 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
                 # Add xmlns attribute for root element
                 if tag == 'xliff':
                     attrs.append('xmlns="urn:oasis:names:tc:xliff:document:1.2"')
-                # Add other attributes, preserving HTML entities
+                
+                # Add other attributes, preserving original format exactly
                 for k, v in sorted(el.attrib.items()):
                     if k != 'xmlns':  # Skip xmlns as it's already handled
-                        # Preserve entities in resname attribute
-                        from xml.sax.saxutils import quoteattr
-                        attrs.append(f'{k}={quoteattr(v)}')
+                        # For resname attribute, try to preserve original format
+                        if k == 'resname' and 'id' in el.attrib:
+                            original_format = get_original_attr_format(el.attrib.get('id'), 'resname')
+                            if original_format:
+                                attrs.append(original_format)
+                                continue
+                        
+                        # For other attributes or if original format not found
+                        attrs.append(f'{k}="{v}"')
+                
                 attrs_str = ' ' + ' '.join(attrs) if attrs else ''
                 result.append(f'<{tag}{attrs_str}>')
                 
                 # Handle text content
                 if el.text:
                     if el.tag.endswith('target'):
-                        # For target elements, keep CDATA if present
+                        # For target elements, preserve CDATA exactly as it was
                         text = el.text
                         if text.startswith('<![CDATA[') and text.endswith(']]>'):
                             result.append(text)
-                        elif '<' in text or '>' in text:
-                            result.append(f'<![CDATA[{text}]]>')
+                        elif '<' in text or '>' in text or '&' in text:
+                            # Check if this target had CDATA in the original
+                            if el.getparent() is not None and 'id' in el.getparent().attrib:
+                                parent_id = el.getparent().attrib['id']
+                                target_pattern = f'id="{parent_id}".*?<target><!\[CDATA\['
+                                if re.search(target_pattern, original_content, re.DOTALL):
+                                    result.append(f'<![CDATA[{text}]]>')
+                                else:
+                                    result.append(text)
+                            else:
+                                result.append(f'<![CDATA[{text}]]>')
                         else:
                             result.append(text)
-                    # elif el.tag.endswith('source'):
-
                     elif el.tag.endswith('source'):
-                        # Preserve HTML entities in source elements
-                        from xml.sax.saxutils import escape
-                        result.append(escape(el.text))
-
-                        # For source elements, preserve HTML entities
-                        #result.append(el.text)
+                        # For source elements, preserve exactly as is
+                        result.append(el.text)
                     else:
                         # For other elements, preserve text as is
                         result.append(el.text)
@@ -223,6 +268,9 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
             
             # Write XML declaration
             file.write(f'<?xml version="1.0" encoding="utf-8"?>\n'.encode(encoding))
+            
+            # Add necessary imports
+            import re
             
             # Write formatted content with minimal spacing
             content = ''.join(format_element(elem))
