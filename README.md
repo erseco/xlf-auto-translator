@@ -49,6 +49,7 @@ python translate.py <input-file.xlf> [options]
 - `--language`, `-l`: Target language (e.g., es, fr, de). If not provided, will try to detect from filename
 - `--inline`, `-i`: Edit file in-place instead of creating a new file
 - `--force`, `-f`: Force translation of all strings, even if already translated
+- `--prompt`, `-p`: Custom text to add to the translation prompt (e.g., 'Use formal language')
 
 ### Examples
 
@@ -72,6 +73,11 @@ Force retranslation of all strings:
 python translate.py messages.es.xlf --force
 ```
 
+Specify custom translation instructions:
+```bash
+python translate.py messages.es.xlf --prompt "Use formal language and technical terminology"
+```
+
 ## Configuration
 
 Configure the OpenAI API settings in your `.env` file:
@@ -90,6 +96,7 @@ OPENAI_API_URL=https://api.openai.com/v1
 - Progress bar for translation status
 - Statistics about translated/untranslated strings
 - Interactive confirmation before translation
+- Custom translation instructions via prompt parameter
 
 ## Roadmap
 
