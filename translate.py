@@ -79,11 +79,6 @@ def translate_batch(texts, target_lang, custom_prompt=""):
 def process_xlf_file(input_file, target_lang=None, inline=False, force=False, custom_prompt=""):
     """Process XLF file and translate untranslated strings"""
     try:
-        # Parse XLF file preserving entities and original format
-        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-        tree = ET.parse(input_file, parser=parser)
-        root = tree.getroot()
-        
         # Make a backup of the original file
         backup_file = f"{input_file}.bak"
         shutil.copy2(input_file, backup_file)
@@ -94,6 +89,11 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
             target_lang = extract_language_from_filename(input_file)
             if not target_lang:
                 raise ValueError("Could not determine target language. Please specify with --language parameter.")
+        
+        # Parse XLF file preserving entities and original format
+        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+        tree = ET.parse(input_file, parser=parser)
+        root = tree.getroot()
         
         # Analyze strings
         stats = analyze_strings(tree)
@@ -119,6 +119,10 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
         # Register the XLIFF namespace
         ns = {'xliff': 'urn:oasis:names:tc:xliff:document:1.2'}
         
+        # Read the original file content
+        with open(input_file, 'r', encoding='utf-8') as f:
+            original_content = f.read()
+        
         # Collect strings to translate
         trans_units = []
         source_texts = []
@@ -127,7 +131,6 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
             source = trans_unit.find('xliff:source', namespaces=ns)
             if source is not None and source.text:
                 # Keep original text with HTML entities in resname and source
-                resname = trans_unit.get('resname')
                 source_text = source.text
                 # Convert HTML entities to real tags only for translation, keeping originals intact
                 translation_text = source_text if source_text else ""
@@ -152,18 +155,13 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
                     target = unit.find('xliff:target', namespaces=ns)
                     if target is None:
                         target = ET.SubElement(unit, '{urn:oasis:names:tc:xliff:document:1.2}target')
-                    # Only update if target is empty or force flag is set
-                    if not target.text or target.text.isspace() or force:
-                        # Check if the original target had CDATA
-                        original_had_cdata = False
-                        if target.text and target.text.startswith('<![CDATA[') and target.text.endswith(']]>'):
-                            original_had_cdata = True
-                        
-                        # Preserve CDATA if it was there originally or if special chars are present
-                        if original_had_cdata or '<' in translation or '>' in translation or '&' in translation:
-                            target.text = f'<![CDATA[{translation[1:]}]]>'  # Remove the ~ prefix
-                        else:
-                            target.text = translation
+                    
+                    # Only update the text content, not the element itself
+                    translation_text = translation[1:] if translation.startswith('~') else translation
+                    
+                    # Store the translation in the element's text attribute
+                    # We'll handle CDATA and formatting when writing the file
+                    target.text = translation_text
             
             # Small delay to avoid rate limits
             time.sleep(0.5)
@@ -174,114 +172,73 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
         else:
             output_file = f"{os.path.splitext(input_file)[0]}_translated.xlf"
         
-        # Register namespace prefix
-        ET.register_namespace('', 'urn:oasis:names:tc:xliff:document:1.2')
+        # Create a new file with the exact same format as the original
+        import re
         
-        # Write the file preserving original format exactly
-        def write_with_cdata(elem, file, encoding='utf-8'):
-            # First, read the original file to preserve exact formatting
-            with open(input_file, 'r', encoding=encoding) as original:
-                original_content = original.read()
-            
-            # Function to extract the exact original format of an attribute
-            def get_original_attr_format(tag_id, attr_name):
-                # Look for the tag with this ID in the original content
-                if tag_id:
-                    tag_pattern = f'id="{tag_id}"'
-                    if tag_pattern in original_content:
-                        # Find the attribute in this tag
-                        tag_start = original_content.find(tag_pattern)
-                        tag_end = original_content.find('>', tag_start)
-                        tag_content = original_content[tag_start:tag_end]
+        # Create a modified version of the content
+        modified_content = original_content
+
+        # Process each trans-unit that was translated
+        for unit in trans_units:
+            unit_id = unit.get('id')
+            if unit_id:
+                target = unit.find('xliff:target', namespaces=ns)
+                if target is not None and target.text:
+                    # Find the trans-unit in the original content
+                    pattern = re.compile(f'<trans-unit[^>]*id="{unit_id}".*?</trans-unit>', re.DOTALL)
+                    match = pattern.search(modified_content)
+                    
+                    if match:
+                        original_unit = match.group(0)
                         
-                        # Extract the exact attribute format
-                        attr_start = tag_content.find(f'{attr_name}=')
-                        if attr_start != -1:
-                            # Find the quote character used (single or double)
-                            quote_char = tag_content[attr_start + len(attr_name) + 1]
-                            attr_end = tag_content.find(quote_char, attr_start + len(attr_name) + 2)
-                            return tag_content[attr_start:attr_end+1]
-                return None
-            
-            def format_element(el):
-                result = []
-                tag = el.tag.split('}')[-1]  # Remove namespace
-                
-                # Start tag with attributes
-                attrs = []
-                # Add xmlns attribute for root element
-                if tag == 'xliff':
-                    attrs.append('xmlns="urn:oasis:names:tc:xliff:document:1.2"')
-                
-                # Add other attributes, preserving original format exactly
-                for k, v in sorted(el.attrib.items()):
-                    if k != 'xmlns':  # Skip xmlns as it's already handled
-                        # For resname attribute, try to preserve original format
-                        if k == 'resname' and 'id' in el.attrib:
-                            original_format = get_original_attr_format(el.attrib.get('id'), 'resname')
-                            if original_format:
-                                attrs.append(original_format)
+                        # Check if the original unit had a target element
+                        target_pattern = re.compile(r'<target>(.*?)</target>', re.DOTALL)
+                        target_match = target_pattern.search(original_unit)
+                        
+                        # Check if the original unit had a target with CDATA
+                        cdata_pattern = re.compile(r'<target><!\[CDATA\[(.*?)\]\]></target>', re.DOTALL)
+                        cdata_match = cdata_pattern.search(original_unit)
+                        
+                        translation_text = target.text
+                        
+                        if cdata_match:
+                            # Original had CDATA, preserve it
+                            new_target = f'<target><![CDATA[{translation_text}]]></target>'
+                            modified_unit = original_unit.replace(cdata_match.group(0), new_target)
+                        elif target_match:
+                            # Original had a target without CDATA
+                            new_target = f'<target>{translation_text}</target>'
+                            modified_unit = original_unit.replace(target_match.group(0), new_target)
+                        else:
+                            # No target found, need to add one after source
+                            source_pattern = re.compile(r'(<source>.*?</source>)', re.DOTALL)
+                            source_match = source_pattern.search(original_unit)
+                            
+                            if source_match:
+                                # Check if we need CDATA
+                                if '<' in translation_text or '>' in translation_text or '&' in translation_text:
+                                    new_target = f'{source_match.group(1)}\n        <target><![CDATA[{translation_text}]]></target>'
+                                else:
+                                    new_target = f'{source_match.group(1)}\n        <target>{translation_text}</target>'
+                                
+                                modified_unit = original_unit.replace(source_match.group(1), new_target)
+                            else:
+                                # Can't find source, skip this unit
                                 continue
                         
-                        # For other attributes or if original format not found
-                        attrs.append(f'{k}="{v}"')
-                
-                attrs_str = ' ' + ' '.join(attrs) if attrs else ''
-                result.append(f'<{tag}{attrs_str}>')
-                
-                # Handle text content
-                if el.text:
-                    if el.tag.endswith('target'):
-                        # For target elements, preserve CDATA exactly as it was
-                        text = el.text
-                        if text.startswith('<![CDATA[') and text.endswith(']]>'):
-                            result.append(text)
-                        elif '<' in text or '>' in text or '&' in text:
-                            # Check if this target had CDATA in the original
-                            if el.getparent() is not None and 'id' in el.getparent().attrib:
-                                parent_id = el.getparent().attrib['id']
-                                target_pattern = f'id="{parent_id}".*?<target><!\[CDATA\['
-                                if re.search(target_pattern, original_content, re.DOTALL):
-                                    result.append(f'<![CDATA[{text}]]>')
-                                else:
-                                    result.append(text)
-                            else:
-                                result.append(f'<![CDATA[{text}]]>')
-                        else:
-                            result.append(text)
-                    elif el.tag.endswith('source'):
-                        # For source elements, preserve exactly as is
-                        result.append(el.text)
-                    else:
-                        # For other elements, preserve text as is
-                        result.append(el.text)
-                
-                # Process children
-                for child in el:
-                    result.extend(format_element(child))
-                    if child.tail:
-                        result.append(child.tail)
-                
-                # End tag
-                result.append(f'</{tag}>')
-                return result
+                        # Replace the original unit with the modified one
+                        modified_content = modified_content.replace(original_unit, modified_unit)
+        
+        # Write the modified content to the output file
+        with open(output_file, 'w', encoding='utf-8') as f:
+            f.write(modified_content)
             
-            # Write XML declaration
-            file.write(f'<?xml version="1.0" encoding="utf-8"?>\n'.encode(encoding))
-            
-            # Add necessary imports
-            import re
-            
-            # Write formatted content with minimal spacing
-            content = ''.join(format_element(elem))
-            file.write(content.encode(encoding))
-
-        with open(output_file, 'wb') as f:
-            write_with_cdata(root, f)
         print(f"Translations saved to: {output_file}")
             
     except Exception as e:
         print(f"Error processing file: {e}")
+        import traceback
+        traceback.print_exc()
         sys.exit(1)
 
 def main():
