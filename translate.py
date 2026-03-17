@@ -8,6 +8,8 @@ import openai
 from tqdm import tqdm
 import time
 import shutil
+import re as _re
+import html
 
 # Load environment variables
 load_dotenv()
@@ -16,12 +18,50 @@ load_dotenv()
 openai.api_key = os.getenv("OPENAI_API_KEY")
 BATCH_SIZE = 10  # Number of strings to translate in one API call
 
+# XML standard entities that should NOT be replaced
+_XML_ENTITIES = {'amp', 'lt', 'gt', 'quot', 'apos'}
+
+def _resolve_html_entities(text):
+    """Replace HTML named entities (e.g. &percnt;) with numeric equivalents for XML compatibility."""
+    def _replace(m):
+        name = m.group(1)
+        if name in _XML_ENTITIES:
+            return m.group(0)  # Keep XML built-in entities
+        # Try to resolve via html module
+        resolved = html.unescape(f'&{name};')
+        if resolved != f'&{name};':
+            # Convert to numeric entity for XML compatibility
+            return ''.join(f'&#{ord(c)};' for c in resolved)
+        return m.group(0)  # Unknown entity, leave as-is
+    return _re.sub(r'&([a-zA-Z][a-zA-Z0-9]*);', _replace, text)
+
+def _parse_xlf(filepath):
+    """Parse an XLF file, resolving HTML entities for XML parser compatibility."""
+    with open(filepath, 'r', encoding='utf-8') as f:
+        content = f.read()
+    content = _resolve_html_entities(content)
+    return ET.ElementTree(ET.fromstring(content))
+
 def extract_language_from_filename(filename):
     """Extract language code from filename (e.g., messages.es.xlf -> es)"""
     parts = Path(filename).stem.split('.')
     if len(parts) >= 2:
         return parts[-1]
     return None
+
+def load_reference_file(reference_file):
+    """Load a reference XLF file and return a dict of {resname: translated_text}"""
+    ns = {'xliff': 'urn:oasis:names:tc:xliff:document:1.2'}
+    tree = _parse_xlf(reference_file)
+    root = tree.getroot()
+
+    ref_dict = {}
+    for trans_unit in root.findall(".//xliff:trans-unit", namespaces=ns):
+        resname = trans_unit.get('resname')
+        target = trans_unit.find('xliff:target', namespaces=ns)
+        if resname and target is not None and target.text and not target.text.isspace():
+            ref_dict[resname] = target.text
+    return ref_dict
 
 def analyze_strings(tree):
     """Analyze strings in XLF file and return statistics"""
@@ -48,10 +88,10 @@ def analyze_strings(tree):
         'translated': translated
     }
 
-def translate_batch(texts, target_lang, custom_prompt=""):
+def translate_batch(texts, target_lang, custom_prompt="", source_lang="English"):
     """Translate a batch of texts using OpenAI's API"""
     try:
-        system_content = "You are a professional translator. Translate the following texts from English to " + target_lang + ". These are UI strings from a web application. Maintain any HTML or formatting tags unchanged. Return only the translations, one per line, maintaining the same order."
+        system_content = "You are a professional translator. Translate the following texts from " + source_lang + " to " + target_lang + ". These are UI strings from a web application. Maintain any HTML or formatting tags unchanged. Return only the translations, one per line, maintaining the same order."
         
         # Add custom prompt if provided
         if custom_prompt:
@@ -76,7 +116,7 @@ def translate_batch(texts, target_lang, custom_prompt=""):
         print(f"Translation error: {e}")
         return None
 
-def process_xlf_file(input_file, target_lang=None, inline=False, force=False, custom_prompt=""):
+def process_xlf_file(input_file, target_lang=None, inline=False, force=False, custom_prompt="", reference_file=None, auto_yes=False):
     """Process XLF file and translate untranslated strings"""
     try:
         # Make a backup of the original file
@@ -90,9 +130,8 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
             if not target_lang:
                 raise ValueError("Could not determine target language. Please specify with --language parameter.")
         
-        # Parse XLF file preserving entities and original format
-        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-        tree = ET.parse(input_file, parser=parser)
+        # Parse XLF file with HTML entity support
+        tree = _parse_xlf(input_file)
         root = tree.getroot()
         
         # Analyze strings
@@ -110,30 +149,48 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
         print(f"\nWill translate {strings_to_translate} strings with '~' prefix")
         print(f"Target language: {target_lang}")
         
+        # Load reference file if provided
+        ref_dict = None
+        source_lang = "English"
+        if reference_file:
+            ref_dict = load_reference_file(reference_file)
+            ref_lang = extract_language_from_filename(reference_file)
+            print(f"Reference file loaded: {len(ref_dict)} translated strings from {ref_lang}")
+            source_lang = "Spanish"  # Reference is Spanish
+
         # Ask for confirmation
-        response = input("Do you want to proceed? (y/N): ")
-        if response.lower() != 'y':
-            print("Operation cancelled.")
-            return
-        
+        if not auto_yes:
+            response = input("Do you want to proceed? (y/N): ")
+            if response.lower() != 'y':
+                print("Operation cancelled.")
+                return
+
         # Register the XLIFF namespace
         ns = {'xliff': 'urn:oasis:names:tc:xliff:document:1.2'}
-        
+
         # Read the original file content
         with open(input_file, 'r', encoding='utf-8') as f:
             original_content = f.read()
-        
+
         # Collect strings to translate
         trans_units = []
         source_texts = []
-        
+
         for trans_unit in root.findall(".//xliff:trans-unit", namespaces=ns):
+            resname = trans_unit.get('resname')
             source = trans_unit.find('xliff:source', namespaces=ns)
             if source is not None and source.text:
                 # Keep original text with HTML entities in resname and source
                 source_text = source.text
                 # Convert HTML entities to real tags only for translation, keeping originals intact
                 translation_text = source_text if source_text else ""
+
+                # If using reference, get text from reference file instead
+                if ref_dict is not None:
+                    if resname not in ref_dict:
+                        continue  # Skip if not translated in reference
+                    translation_text = ref_dict[resname]
+
                 if force:
                     trans_units.append(trans_unit)
                     source_texts.append(translation_text)
@@ -148,7 +205,7 @@ def process_xlf_file(input_file, target_lang=None, inline=False, force=False, cu
             batch_texts = source_texts[i:i + BATCH_SIZE]
             batch_units = trans_units[i:i + BATCH_SIZE]
             
-            translations = translate_batch(batch_texts, target_lang, custom_prompt)
+            translations = translate_batch(batch_texts, target_lang, custom_prompt, source_lang)
             if translations:
                 for unit, translation in zip(batch_units, translations):
                     ns = {'xliff': 'urn:oasis:names:tc:xliff:document:1.2'}
@@ -249,6 +306,8 @@ def main():
     parser.add_argument("--inline", "-i", action="store_true", help="Edit file in-place instead of creating a new file")
     parser.add_argument("--force", "-f", action="store_true", help="Force translation of all strings, even if already translated")
     parser.add_argument("--prompt", "-p", help="Custom text to add to the translation prompt (e.g., 'Use formal language')")
+    parser.add_argument("--reference", "-r", help="Reference XLF file to use as translation source (e.g., messages.es.xlf)")
+    parser.add_argument("--yes", "-y", action="store_true", help="Skip confirmation prompt")
     args = parser.parse_args()
 
     if not os.path.exists(args.input_file):
@@ -259,7 +318,11 @@ def main():
         print("Error: Input file must be an XLF file")
         sys.exit(1)
 
-    process_xlf_file(args.input_file, args.language, args.inline, args.force, args.prompt)
+    if args.reference and not os.path.exists(args.reference):
+        print(f"Error: Reference file {args.reference} not found")
+        sys.exit(1)
+
+    process_xlf_file(args.input_file, args.language, args.inline, args.force, args.prompt, args.reference, args.yes)
 
 if __name__ == "__main__":
     try:
